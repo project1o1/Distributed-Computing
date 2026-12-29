@@ -3,10 +3,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from client import Client
 from constants import PORT
 import time
-import base64
 import os
 import uvicorn
 import threading
+import nanoid
 from fastapi.responses import StreamingResponse, HTMLResponse
 from fastapi import HTTPException
 from starlette.responses import FileResponse
@@ -36,9 +36,7 @@ class Commander(Client):
     def __init__(self, IP, port):
         super().__init__(IP, port)
         self.type = "commander"
-        self.socket.connect((self.IP, self.port))
-        self.send_message(self.type)
-        self.send_message(self.ID)
+        self.connect(retry=False)
         print(f"[INFO] Client {self.ID} connected to server")
         self.no_of_frames = 0
         # self.start_message_loop()
@@ -49,16 +47,18 @@ class Commander(Client):
         start = time.time()
         start_frame = 1
         end_frame = int(no_of_frames)
-        message = {
+        job = {
+            # the server uses this id to recognise the job when it is sent again
+            "task_id": nanoid.generate(size=10),
             # "file": file,
             "file_name": "balls.blend",
-            "file": base64.b64encode(file).decode('utf-8'),
+            "file": file,
             "start_frame": start_frame,
             "end_frame": end_frame,
             "fps": int(fps)
             }
         # send file
-        self.send_message(message)
+        self.send_message(job)
         print(f"[INFO] File sent to server")
 
 
@@ -71,52 +71,48 @@ class Commander(Client):
 
         rendered[self.ID] = 0
         total_frames[self.ID] = self.no_of_frames
-        while rendered[self.ID] < self.no_of_frames:
+        while True:
             message = self.receive_message()
             if message is None:
-                return False
-            if message["message"] == "frame_rendered":
-                rendered[self.ID] += 1
-                
+                # the server keeps the finished frames, so sending the job again only asks for the rest
+                self.connect()
+                self.send_message(job)
+            elif message.get("message") == "frame_rendered":
+                rendered[self.ID] = message["rendered"]
                 print(f"[INFO] Frame {rendered[self.ID]} rendered out of {self.no_of_frames}frames", end="\r")
+            elif message.get("message") == "rendered":
+                end = time.time()
+                print(f"[INFO] Rendered {end_frame} frames in {end - start} seconds")
+            elif "video" in message:
+                break
             else:
                 return False
 
-        message = self.receive_message()
-        if message is None:
-            return False
-        if message["message"] == "rendered":
-            end = time.time()
-            print(f"[INFO] Rendered {end_frame} frames in {end - start} seconds")
-            message = self.receive_message()
-            if message is None:
-                return False
-            zip_file = message["file"]
-            file_name = message["file_name"]
+        zip_file = message["file"]
+        file_name = message["file_name"]
 
-            video = message["video"]
-            video_name = message["video_name"]
-            
-            if not os.path.exists(f"{output_folder}/{self.ID}"):
-                os.mkdir(f"{output_folder}/{self.ID}")
+        video = message["video"]
+        video_name = message["video_name"]
 
-            # saving zip file
-            f = open(f"{output_folder}/{self.ID}/{file_name}", "wb")
-            f.write(base64.b64decode(zip_file))
-            f.close()
-            
-            # saving video
-            f = open(f"{output_folder}/{self.ID}/{video_name}", "wb")
-            f.write(base64.b64decode(video))
-            f.close()
-            
-            
-            is_rendered[self.ID] = True
+        if not os.path.exists(f"{output_folder}/{self.ID}"):
+            os.mkdir(f"{output_folder}/{self.ID}")
 
-            # return f"{output_folder}/{self.ID}/{file_name}"   
-            return True         
-        else:
-            return False
+        # saving zip file
+        f = open(f"{output_folder}/{self.ID}/{file_name}", "wb")
+        f.write(zip_file)
+        f.close()
+
+        # saving video
+        f = open(f"{output_folder}/{self.ID}/{video_name}", "wb")
+        f.write(video)
+        f.close()
+
+        # now the server can forget the job
+        self.send_message({"message": "received", "task_id": job["task_id"]})
+        is_rendered[self.ID] = True
+
+        # return f"{output_folder}/{self.ID}/{file_name}"
+        return True
 
 
 # CORS configuration

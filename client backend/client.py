@@ -1,6 +1,9 @@
 import nanoid
+import random
+import select
 import socket
-from constants import ACKNOWLEDGEMENT_SIZE, HEADER_SIZE, DATA_SIZE_PER_PACKET
+import threading
+from constants import ACKNOWLEDGEMENT_SIZE, HEADER_SIZE, DATA_SIZE_PER_PACKET, BACKOFF_MIN, BACKOFF_MAX, CONNECT_TIMEOUT
 import time
 import json
 
@@ -10,6 +13,10 @@ class Client:
         self.port = port
         self.ID = nanoid.generate(size=10)
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.send_lock = threading.Lock()
+        self.connected = False
+        # counts the connections made so far
+        self.link = 0
 
     def wait_for_ack(self, expected_ack="ACK"):
         try:
@@ -28,44 +35,91 @@ class Client:
             return False
         return True
 
-    def send_message(self, message, max_retries=3, retry_interval=1):
-        try:
-            # Convert message to bytes using JSON serialization
-            message_json = json.dumps(message)
-            message_bytes = message_json.encode('utf-8')
+    def greeting(self):
+        return [self.type, self.ID]
 
-            # Send the size of the message
-            size = len(message_bytes)
-            size_data = str(size).encode('utf-8').ljust(HEADER_SIZE)
-            self.socket.send(size_data)
-            self.socket.sendall(message_bytes)
+    def connect(self, retry=True):
+        # waits 20 ms, doubling up to 500 ms, plus or minus 25% so that clients do not all return at once
+        delay = BACKOFF_MIN
+        while True:
+            connection = None
+            try:
+                connection = socket.create_connection((self.IP, self.port), timeout=CONNECT_TIMEOUT)
+                connection.settimeout(None)
+                connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                with self.send_lock:
+                    self.socket.close()
+                    self.socket = connection
+                    self.link += 1
+                    for message in self.greeting():
+                        self.write_message(message)
+                    self.connected = True
+                return
+            except socket.error as e:
+                if connection is not None:
+                    connection.close()
+                if not retry:
+                    raise
+                print(f"[ERROR] Failed to connect to server: {e}")
+            time.sleep(delay * random.uniform(0.75, 1.25))
+            delay = min(delay * 2, BACKOFF_MAX)
+
+    def write_message(self, message):
+        # files are sent as they are after the JSON, encoding a large one would stop every other thread
+        files = {}
+        if isinstance(message, dict):
+            files = {name: value for name, value in message.items() if isinstance(value, bytes)}
+            message = {name: value for name, value in message.items() if name not in files}
+            message["files"] = {name: len(value) for name, value in files.items()}
+
+        # Convert message to bytes using JSON serialization
+        message_bytes = json.dumps(message).encode('utf-8')
+
+        # Send the size of the message
+        self.socket.sendall(str(len(message_bytes)).encode('utf-8').ljust(HEADER_SIZE))
+        self.socket.sendall(message_bytes)
+        for file in files.values():
+            self.socket.sendall(file)
+
+    def send_message(self, message):
+        try:
+            with self.send_lock:
+                if not self.connected:
+                    return False
+                self.write_message(message)
+            return True
 
         except socket.error as e:
             print(f"[ERROR] Failed to send message: {e}")
-    
-    def receive_message(self):
+            return False
+
+    def receive_exactly(self, size, timeout):
+        data = bytearray(size)
+        received = 0
+        while received < size:
+            if not select.select([self.socket], [], [], timeout)[0]:
+                raise socket.timeout("the server is silent")
+            count = self.socket.recv_into(memoryview(data)[received:received + DATA_SIZE_PER_PACKET])
+            if count == 0:
+                raise ConnectionError("the server closed the connection")
+            received += count
+        return data
+
+    def receive_message(self, timeout=None):
+        # returns None when the connection is lost, connect() opens a new one
         try:
-            size_data = self.socket.recv(HEADER_SIZE)
-            if not size_data:
-                print("[ERROR] Failed to receive message size data.")
-                return None
-
-            size = int(size_data.strip().decode('utf-8'))
-
-            message_bytes = b''
-            remaining_size = size
-            while remaining_size > 0:
-                chunk = self.socket.recv(min(DATA_SIZE_PER_PACKET, remaining_size))
-                if not chunk:
-                    print("[ERROR] Failed to receive message chunk.")
-                    return None
-                message_bytes += chunk
-                remaining_size -= len(chunk)
-            message_json = message_bytes.decode('utf-8')
-            message = json.loads(message_json)  # Decode the JSON message
-
+            size = int(self.receive_exactly(HEADER_SIZE, timeout))
+            message = json.loads(self.receive_exactly(size, timeout))  # Decode the JSON message
+            if isinstance(message, dict):
+                for name, file_size in message.pop("files", {}).items():
+                    message[name] = self.receive_exactly(file_size, timeout)
             return message
 
-        except socket.error as e:
+        except (socket.error, ValueError) as e:
             print(f"[ERROR] Failed to receive message: {e}")
+            self.connected = False
+            try:
+                self.socket.shutdown(socket.SHUT_RDWR)
+            except socket.error:
+                pass
             return None
