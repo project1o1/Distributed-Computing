@@ -18,10 +18,10 @@ import mysql.connector
 
 
 db_config = {
-    'host': 'localhost',
-    'user': 'pavan',
-    'password': 'Vishalsai@123',
-    'database': 'hackdata'
+    'host': os.environ.get('MYSQL_HOST', 'localhost'),
+    'user': os.environ.get('MYSQL_USER', 'root'),
+    'password': os.environ['MYSQL_PASSWORD'],
+    'database': os.environ.get('MYSQL_DATABASE', 'hackdata')
 }
 
 

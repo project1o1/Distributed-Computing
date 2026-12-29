@@ -45,6 +45,8 @@ training time from multiple days to few hours.
 - client backend
   - `cd "client backend"`
   - `mkdir commander_output` to create a directory for the task results
+  - Set `MYSQL_PASSWORD` to the password of your MySQL database. `MYSQL_HOST`, `MYSQL_USER` and
+    `MYSQL_DATABASE` are optional, the defaults are `localhost`, `root` and `hackdata`
   - `python app.py` or `python3 app.py` to start the client backend
 
 
