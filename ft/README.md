@@ -1,6 +1,6 @@
 # parallel-pilot-ft
 
-A fault-tolerant rebuild of [Parallel Pilot](../README.md), a Python TCP load balancer that split render jobs across worker machines. Pavan Manish and Vishal Sai built the original together. This repository is a separate Rust rewrite of its load balancer and worker, and shares no code with it.
+A fault-tolerant rebuild of [Parallel Pilot](../README.md), a Python TCP load balancer that split render jobs across worker machines. Pavan Manish and Vishal Sai built the original together. The `ft/` folder in this repository contains a Rust rewrite of its load balancer and worker, and shares no code with it.
 
 The original had no heartbeats, no re-queue when a worker disappeared, and no saved progress. If a worker died, its frames were lost. If the server died, the job was lost. This version keeps the same shape, one coordinator handing tasks to many workers, and adds the parts needed to survive those faults.
 
