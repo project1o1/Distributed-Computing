@@ -1,3 +1,4 @@
 nanoid
-socket
+fastapi
 uvicorn
+mysql-connector-python

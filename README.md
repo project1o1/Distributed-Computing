@@ -99,8 +99,12 @@ kept, the interrupted frames go to another worker, and every frame is counted on
 
 ### Results
 
-`fault injection/campaign.py` runs a real supervisor, server and 4 workers, and breaks one of them in
-the middle of a job of 120 frames. Blender is replaced by a script that takes 40 ms for each frame.
+Originally, Parallel Pilot ran with a Raspberry Pi as the coordinator (`load balancer`) assigning
+Blender frames to roughly 5 laptops on a local network and consolidating the results.
+
+`fault injection/campaign.py` runs a real supervisor, server and 4 workers over loopback on one
+machine, and breaks one of them in the middle of a job of 120 frames. Blender is replaced by a
+script that takes 40 ms for each frame.
 
 | fault | detection p50 / p95 / max (ms) | recovery p50 / p95 / max (ms) | duplicates | lost | stale rejected | completed |
 |---|---:|---:|---:|---:|---:|---:|
@@ -138,6 +142,9 @@ The numbers of every run are in `fault injection/results/campaign.csv`.
 ### Testing
 
 - `cd "load balancer"` or `cd worker`, then `python -m unittest`
+- `cd "fault injection"`, then `python demo.py` to run one live trial each of `worker kill -9`,
+  `worker SIGSTOP (brief)` and `corrupt checkpoint` in a few seconds without modifying `results/`
+  (or pass specific fault names, e.g. `python demo.py "corrupt checkpoint"`)
 - `cd "fault injection"`, then `python campaign.py`. It needs macOS or Linux and takes about 5
   minutes
 
