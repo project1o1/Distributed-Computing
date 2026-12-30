@@ -104,18 +104,20 @@ class Peer:
         data = json.dumps(message).encode('utf-8')
         self.socket.sendall(str(len(data)).encode('utf-8').ljust(HEADER_SIZE) + data + file)
 
-    def send_frame(self, token, frame_num):
-        self.send({"message_type": "frame", "token": token, "frame_num": frame_num, "fps": 24, "files": {"frame": 5}}, b"image")
+    def send_frame(self, token, frame_num, image=b"image"):
+        self.send({"message_type": "frame", "token": token, "frame_num": frame_num, "fps": 24, "files": {"frame": len(image)}}, image)
 
     def receive(self, message_type):
         # skips the other messages, such as answers to heartbeats
-        while True:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
             size = int(self.socket.recv(HEADER_SIZE, socket.MSG_WAITALL))
             message = json.loads(self.socket.recv(size, socket.MSG_WAITALL))
             for file_size in message["files"].values():
                 self.socket.recv(file_size, socket.MSG_WAITALL)
             if message.get("message_type", message.get("message")) == message_type:
                 return message
+        raise AssertionError(f"no {message_type} was received")
 
 class ServerTest(FolderTest):
     def setUp(self):
@@ -238,6 +240,45 @@ class ServerTest(FolderTest):
         self.assertGreater(task["token"] >> 32, token >> 32)
         self.assertEqual((task["message"]["start_frame"], task["message"]["end_frame"]), (2, 3))
         self.assertEqual(self.get_progress(), 1)
+
+    def test_damaged_newest_checkpoint_loses_nothing_and_counts_nothing_twice(self):
+        worker = self.connect("worker", "w1", {"token": 0})
+        self.keep_alive(worker)
+        tokens = [worker.receive("task")["token"]]
+        for frame_num in (1, 2):
+            worker.send_frame(tokens[0], frame_num)
+            self.wait_for_checkpoint(list(range(1, frame_num + 1)))
+        # this lease is newer than both checkpoints
+        tokens.append(worker.receive("task")["token"])
+
+        # the first time only the damaged slot has frame 2, the second time both slots were written by the restart
+        for _ in range(2):
+            self.server.kill()
+            self.server.wait()
+            store = CheckpointStore("server_blend_files")
+            store.load()
+            f = open(store.paths[store.sequence % 2], "wb")
+            f.close()
+            self.start_server("--resume")
+            worker = self.connect("worker", "w1", {"token": tokens[-1]})
+            self.keep_alive(worker)
+            task = worker.receive("task")
+            self.assertEqual((task["message"]["start_frame"], task["message"]["end_frame"]), (2, 3))
+            worker.send_frame(tokens[-1], 3, b"late")
+            self.assertEqual(worker.receive("reject")["frame_num"], 3)
+            tokens.append(task["token"])
+
+        for frames in ((2, 3), (4, 5), (6,)):
+            for frame_num in frames:
+                worker.send_frame(tokens[-1], frame_num)
+            if frame_num < 6:
+                tokens.append(worker.receive("task")["token"])
+        self.assertEqual(self.wait_for_checkpoint([1, 2, 3, 4, 5, 6])["received"], 6)
+        self.assertEqual(tokens, sorted(set(tokens)))
+        for frame_num in range(1, 7):
+            f = open(f"server_blend_files/c1/results/{frame_num}.png", "rb")
+            self.assertEqual(f.read(), b"image")
+            f.close()
 
     def test_restart_renders_a_finished_frame_again_if_its_file_is_gone(self):
         worker = self.connect("worker", "w1", {"token": 0})
